@@ -3,6 +3,7 @@
 <head>
   <base target="_top">
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#000000">
     <title>Chalkboard Music Player</title>
 	<link rel="icon" href="https://chalkboardlp.github.io/img/favicon.png" type="image/x-icon">
@@ -141,9 +142,9 @@
 
   /* ---------- Carga ---------- */
   fetch(API + '?action=library')
-  .then(r => r.json())
-  .then(init)
-  .catch(e => { document.getElementById('folders').textContent = 'Error: ' + e.message; });
+    .then(r => r.json())
+    .then(d => { if (d.error) throw new Error(d.error); init(d); })
+    .catch(e => { document.getElementById('folders').textContent = 'Error: ' + e.message; });
 
   function init(lib) {
     library = lib;
@@ -237,29 +238,41 @@
 
   /* ---------- Descarga en memoria (blob) ---------- */
   function fetchBlob(id, cb) {
-  if (cache[id]) { if (cb) cb(cache[id]); return; }
-  if (pending[id]) { waiters[id].push(cb); return; }
-  pending[id] = true;
-  waiters[id] = [cb];
-  fetch(API + '?action=audio&id=' + encodeURIComponent(id))
-    .then(r => r.json())
-    .then(r => {
-      const bin = atob(r.data);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      cache[id] = URL.createObjectURL(new Blob([bytes], { type: r.mime }));
-      cacheOrder.push(id);
-      trimCache();
-      pending[id] = false;
-      const ws = waiters[id]; waiters[id] = [];
-      ws.forEach(f => f && f(cache[id]));
-    })
-    .catch(() => {
+    if (cache[id]) { if (cb) cb(cache[id]); return; }
+    if (pending[id]) { waiters[id].push(cb); return; }
+    pending[id] = true;
+    waiters[id] = [cb];
+
+    const fail = msg => {
+      console.error('fetchBlob:', msg);
+      if (id === currentId) document.getElementById('now').textContent = '⚠ No se pudo cargar: ' + msg;
       pending[id] = false;
       const ws = waiters[id]; waiters[id] = [];
       ws.forEach(f => f && f(null));
-    });
-}
+    };
+
+    fetch(API + '?action=audio&id=' + encodeURIComponent(id))
+      .then(r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      })
+      .then(txt => {
+        let r;
+        try { r = JSON.parse(txt); }
+        catch (e) { throw new Error('el script no devolvió JSON: ' + txt.slice(0, 80).replace(/\s+/g, ' ')); }
+        if (r.error) throw new Error(r.error);
+        const bin = atob(r.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        cache[id] = URL.createObjectURL(new Blob([bytes], { type: r.mime }));
+        cacheOrder.push(id);
+        trimCache();
+        pending[id] = false;
+        const ws = waiters[id]; waiters[id] = []; 
+        ws.forEach(f => f && f(cache[id]));
+      })
+      .catch(err => fail(err.message || String(err)));
+  }
 
   function trimCache() {
     const keep = new Set([currentId, nextPlanned >= 0 && queue[nextPlanned] ? queue[nextPlanned].t.id : null]);
